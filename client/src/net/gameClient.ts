@@ -2,10 +2,14 @@ import type {
   ArmStyle,
   ClientMessage,
   DrinkChoice,
+  FxEventKey,
+  GameStartMode,
+  GuessWhoCharacterId,
+  GuessWhoPrivateState,
+  GuessWhoTrait,
   GestureType,
   NoteComposeState,
   PaddleChoice,
-  PropType,
   SeatRole,
   ServerMessage,
   TableState
@@ -27,10 +31,11 @@ export interface GameClientEvents {
     state: TableState;
   }) => void;
   onState?: (state: TableState) => void;
+  onGuessWhoPrivateState?: (state: GuessWhoPrivateState) => void;
   onFx?: (fx: {
     actorSeat: SeatRole;
     kind: 'prop' | 'gesture' | 'cat';
-    key: PropType | GestureType | 'throw_cat' | 'pet_cat' | 'high_five_hit';
+    key: FxEventKey;
     variant?: number;
     targetSeat?: SeatRole;
   }) => void;
@@ -45,6 +50,7 @@ export class GameClient {
   private seat: SeatRole | null = null;
   private radminIp = '127.0.0.1';
   private state: TableState | null = null;
+  private serverClockOffsetMs = 0;
   private events: GameClientEvents = {};
   private reconnectTimer: number | null = null;
   private manualClose = false;
@@ -65,6 +71,10 @@ export class GameClient {
     return this.state;
   }
 
+  public getServerNow(): number {
+    return Date.now() + this.serverClockOffsetMs;
+  }
+
   public getSavedNickname(): string {
     return window.sessionStorage.getItem(NICK_STORAGE_KEY) ?? '';
   }
@@ -82,6 +92,10 @@ export class GameClient {
       return;
     }
 
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     this.manualClose = false;
     this.events.onStatus?.('connecting');
 
@@ -111,22 +125,26 @@ export class GameClient {
         return;
       }
       this.events.onStatus?.('disconnected');
-      if (this.reconnectTimer === null) {
-        this.reconnectTimer = window.setTimeout(() => {
-          this.reconnectTimer = null;
-          this.connect();
-        }, 1800);
-      }
+      this.reconnectTimer ??= window.setTimeout(() => {
+        this.reconnectTimer = null;
+        this.connect();
+      }, 1800);
     });
   }
 
-  public sendHello(nickname: string, armStyle: ArmStyle, drinkStyle: DrinkChoice): void {
+  public sendHello(
+    nickname: string,
+    armStyle: ArmStyle,
+    drinkStyle: DrinkChoice,
+    gameMode?: GameStartMode
+  ): void {
     window.sessionStorage.setItem(NICK_STORAGE_KEY, nickname);
     this.send({
       type: 'hello',
       nickname,
       armStyle,
       drinkStyle,
+      ...(gameMode ? { gameMode } : {}),
       sessionToken: this.getSavedToken()
     });
   }
@@ -143,16 +161,82 @@ export class GameClient {
     this.send({ type: 'turn:next_round' });
   }
 
-  public setWriting(mode: NoteComposeState): void {
-    this.send({ type: 'paper:writing', mode });
+  public askGuessWho(trait: GuessWhoTrait): void {
+    this.send({ type: 'guess_who:ask', trait });
   }
 
-  public closePaper(): void {
-    this.send({ type: 'paper:close' });
+  public answerGuessWho(answer: boolean): void {
+    this.send({ type: 'guess_who:answer', answer });
   }
 
-  public triggerProp(prop: 'lamp' | 'bell'): void {
+  public guessWho(characterId: GuessWhoCharacterId): void {
+    this.send({ type: 'guess_who:guess', characterId });
+  }
+
+  public toggleGuessWhoCard(characterId: GuessWhoCharacterId): void {
+    this.send({ type: 'guess_who:toggle', characterId });
+  }
+
+  public finishGuessWhoDiscard(): void {
+    this.send({ type: 'guess_who:end_discard' });
+  }
+
+  public continueAfterGuessWho(mode: GameStartMode = 'notes'): void {
+    this.send({ type: 'guess_who:continue', mode });
+  }
+
+  public setWriting(mode: NoteComposeState, length?: number): void {
+    this.send(length === undefined ? { type: 'paper:writing', mode } : { type: 'paper:writing', mode, length });
+  }
+
+  public markPaperReadyToAnswer(): void {
+    this.send({ type: 'paper:ready_to_answer' });
+  }
+
+  public triggerProp(
+    prop: 'lamp' | 'bell' | 'remote' | 'radio_batteries' | 'radio' | 'radio_tune' | 'radio_antenna'
+  ): void {
     this.send({ type: 'table:prop', prop });
+  }
+
+  public stepRadioVolume(delta: 1 | -1): void {
+    this.send({ type: 'radio:volume', delta });
+  }
+
+  public grabRadio(): void {
+    this.send({ type: 'radio:grab' });
+  }
+
+  public releaseRadio(): void {
+    this.send({ type: 'radio:release' });
+  }
+
+  public yieldRadio(): void {
+    this.send({ type: 'radio:yield' });
+  }
+
+  public declineRadioRequest(): void {
+    this.send({ type: 'radio:decline_request' });
+  }
+
+  public grabAcRemote(): void {
+    this.send({ type: 'ac:grab' });
+  }
+
+  public releaseAcRemote(): void {
+    this.send({ type: 'ac:release' });
+  }
+
+  public toggleAcPower(): void {
+    this.send({ type: 'ac:power' });
+  }
+
+  public stepAcTemperature(delta: 1 | -1): void {
+    this.send({ type: 'ac:temp', delta });
+  }
+
+  public toggleAcMode(): void {
+    this.send({ type: 'ac:mode' });
   }
 
   public sipMug(): void {
@@ -171,8 +255,16 @@ export class GameClient {
     this.send({ type: 'mate:sip' });
   }
 
+  public switchDrink(): void {
+    this.send({ type: 'drink:switch' });
+  }
+
   public triggerGesture(gesture: GestureType): void {
     this.send({ type: 'table:gesture', gesture });
+  }
+
+  public releaseHeart(): void {
+    this.send({ type: 'table:heart_release' });
   }
 
   public throwCat(): void {
@@ -195,7 +287,7 @@ export class GameClient {
   }
 
   private send(msg: ClientMessage): void {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+    if (this.ws?.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify(msg));
     }
   }
@@ -210,6 +302,9 @@ export class GameClient {
 
     switch (parsed.type) {
       case 'lobby_info':
+        if (typeof parsed.serverNow === 'number') {
+          this.serverClockOffsetMs = parsed.serverNow - Date.now();
+        }
         this.radminIp = parsed.radminIp;
         this.state = parsed.state;
         this.events.onLobbyInfo?.({
@@ -219,6 +314,9 @@ export class GameClient {
         });
         break;
       case 'welcome':
+        if (typeof parsed.serverNow === 'number') {
+          this.serverClockOffsetMs = parsed.serverNow - Date.now();
+        }
         this.seat = parsed.seat;
         this.radminIp = parsed.radminIp;
         this.state = parsed.state;
@@ -226,8 +324,14 @@ export class GameClient {
         this.events.onWelcome?.(parsed);
         break;
       case 'state':
+        if (typeof parsed.serverNow === 'number') {
+          this.serverClockOffsetMs = parsed.serverNow - Date.now();
+        }
         this.state = parsed.state;
         this.events.onState?.(parsed.state);
+        break;
+      case 'guess_who:private_state':
+        this.events.onGuessWhoPrivateState?.(parsed.state);
         break;
       case 'fx':
         this.events.onFx?.(parsed);
