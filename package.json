@@ -1,13 +1,12 @@
 {
   "name": "pretty-decision",
-  "version": "0.1.0",
+  "version": "2026.12.3",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "bun run scripts/dev.ts",
     "build": "bunx tsc --noEmit && bun run scripts/build.ts",
     "start": "bun run server/index.ts",
-    "play": "bun run build && bun run start",
     "test": "bun test"
   },
   "dependencies": {
