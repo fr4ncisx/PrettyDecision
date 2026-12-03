@@ -91,6 +91,10 @@ export function buildAllowedOrigins(
   return origins;
 }
 
+export function resolveStartupBindings(radminIp: string | null): string[] {
+  return radminIp ? [radminIp, '127.0.0.1'] : ['127.0.0.1'];
+}
+
 export function isAllowedOrigin(
   originHeader: string | undefined,
   allowedOrigins: Set<string>
