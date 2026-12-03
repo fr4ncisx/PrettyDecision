@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <radialGradient id="lamp" cx="50%" cy="34%" r="60%">
+      <stop offset="0%" stop-color="#fff1c4" stop-opacity="0.28" />
+      <stop offset="60%" stop-color="#f2b04c" stop-opacity="0.1" />
+      <stop offset="100%" stop-color="#140e0b" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="12" fill="#1b1410" stroke="#b58a3f" stroke-width="3.5" />
+  <rect x="5.5" y="5.5" width="53" height="53" rx="9" fill="url(#lamp)" stroke="#e0ab4f" stroke-opacity="0.45" stroke-width="1.2" />
+
+  <g transform="translate(22 30) rotate(-17)">
+    <rect x="-3" y="8" width="6" height="16" rx="2" fill="#573322" stroke="#24140e" stroke-width="1.6" />
+    <rect x="-11" y="-13" width="22" height="23" rx="5" fill="#4d8254" stroke="#24140e" stroke-width="2" />
+    <rect x="-8" y="-10" width="16" height="3.2" rx="1.5" fill="#7eb37b" />
+    <path d="M-4.5 -1 L-1 2.5 L5.5 -4.5" fill="none" stroke="#fff4df" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+
+  <g transform="translate(42 30) rotate(17)">
+    <rect x="-3" y="8" width="6" height="16" rx="2" fill="#573322" stroke="#24140e" stroke-width="1.6" />
+    <rect x="-11" y="-13" width="22" height="23" rx="5" fill="#ad423c" stroke="#24140e" stroke-width="2" />
+    <rect x="-8" y="-10" width="16" height="3.2" rx="1.5" fill="#d96b62" />
+    <path d="M-4 -4.5 L4 3.5 M4 -4.5 L-4 3.5" fill="none" stroke="#fff4df" stroke-width="2.8" stroke-linecap="round" />
+  </g>
+
+  <g transform="translate(32 41)">
+    <rect x="-12" y="-8" width="24" height="17" rx="3" fill="#24140e" opacity="0.5" transform="translate(1 2)" />
+    <path d="M-12 -8 H7 L12 -3 V9 A2 2 0 0 1 10 11 H-10 A2 2 0 0 1 -12 9 Z" fill="#f7ebd4" stroke="#24140e" stroke-width="1.8" />
+    <path d="M7 -8 V-3 H12 Z" fill="#b8a487" />
+    <path d="M-7 -2 H3 M-7 3 H5" stroke="#6b5344" stroke-width="2" stroke-linecap="round" />
+    <circle cx="6.5" cy="5.5" r="2.6" fill="#df536b" />
+  </g>
+</svg>
