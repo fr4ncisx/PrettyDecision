@@ -1,11 +1,18 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { getTakenArmStyle, oppositeArm } from '../../../shared/gameMachine.js';
 import {
+  loadSavedProfile,
+  resolveSavedProfileEntry,
+  type SavedProfile
+} from '../storage/localPreferences.js';
+import { getLobbyAccessBlockedState } from './hudHelpers.js';
+import {
   MAX_NICKNAME_LENGTH,
   MIN_NICKNAME_LENGTH,
   sanitizeNickname,
   type ArmStyle,
   type DrinkChoice,
+  type GameStartMode,
   type SeatRole,
   type TableState
 } from '../../../shared/protocol.js';
@@ -15,11 +22,17 @@ interface LobbyDialogProps {
   suggestedSeat: SeatRole | null;
   radminIp: string;
   tableState: TableState | null;
-  serverError: string | null;
-  onSubmit: (nickname: string, armStyle: ArmStyle, drinkStyle: DrinkChoice) => void;
+  serverError: { code: string; message: string } | null;
+  onSubmit: (
+    nickname: string,
+    armStyle: ArmStyle,
+    drinkStyle: DrinkChoice,
+    gameMode?: GameStartMode,
+    options?: { preserveSavedArmStyle?: boolean }
+  ) => void;
 }
 
-type WizardStep = 1 | 2 | 3;
+type WizardStep = 0 | 1 | 2 | 3 | 4;
 
 export function LobbyDialog({
   open,
@@ -37,18 +50,24 @@ export function LobbyDialog({
   const errorId = useId();
 
   const [step, setStep] = useState<WizardStep>(1);
+  const [savedProfile, setSavedProfile] = useState<SavedProfile | null>(null);
+  const [cameFromSavedPrompt, setCameFromSavedPrompt] = useState(false);
+  const [preserveSavedArmStyle, setPreserveSavedArmStyle] = useState(false);
   const [nickname, setNickname] = useState('');
   const [armStyle, setArmStyle] = useState<ArmStyle | null>(null);
   const [drinkStyle, setDrinkStyle] = useState<DrinkChoice | null>(null);
+  const [gameMode, setGameMode] = useState<GameStartMode | null>(null);
   const [dirty, setDirty] = useState(false);
   const [localError, setLocalError] = useState('');
   const [conflictNotice, setConflictNotice] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [copied, setCopied] = useState(false);
 
+  const isHost = suggestedSeat === 'host';
   const takenArm = tableState ? getTakenArmStyle(tableState, suggestedSeat) : null;
   const lockedArm: ArmStyle | null = takenArm ? oppositeArm(takenArm) : null;
   const effectiveArm: ArmStyle | null = lockedArm ?? armStyle;
+  const finalStep: WizardStep = isHost ? 4 : 3;
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -56,7 +75,15 @@ export function LobbyDialog({
       return;
     }
     if (open && !dialog.open) {
-      setStep(1);
+      const storedProfile = loadSavedProfile();
+      setSavedProfile(storedProfile);
+      setCameFromSavedPrompt(false);
+      setPreserveSavedArmStyle(false);
+      setStep(storedProfile ? 0 : 1);
+      setNickname('');
+      setArmStyle(null);
+      setDrinkStyle(null);
+      setGameMode(null);
       setConflictNotice('');
       setLocalError('');
       setDirty(false);
@@ -91,14 +118,14 @@ export function LobbyDialog({
       return;
     }
     setSubmitting(false);
-    if (serverError.toLowerCase().includes('género')) {
+    if (serverError.code === 'GENDER_TAKEN') {
       setArmStyle(lockedArm);
       setStep(lockedArm ? 3 : 2);
-      setConflictNotice(serverError);
+      setConflictNotice(serverError.message);
       return;
     }
     setStep(1);
-    setLocalError(serverError);
+    setLocalError(serverError.message);
     inputRef.current?.focus();
   }, [serverError, open, lockedArm]);
 
@@ -137,6 +164,10 @@ export function LobbyDialog({
     if (step === 2 && effectiveArm && effectiveArm !== takenArm) {
       setConflictNotice('');
       setStep(3);
+      return;
+    }
+    if (step === 3 && isHost && drinkStyle) {
+      setStep(4);
     }
   }
 
@@ -145,12 +176,52 @@ export function LobbyDialog({
       setStep(1);
     } else if (step === 3) {
       setStep(lockedArm ? 1 : 2);
+    } else if (step === 4) {
+      setStep(cameFromSavedPrompt && savedProfile ? 0 : 3);
     }
+  }
+
+  function handleLoadSavedProfile(): void {
+    if (!savedProfile) {
+      setStep(1);
+      return;
+    }
+    const resolved = resolveSavedProfileEntry(savedProfile, lockedArm);
+    setNickname(resolved.nickname);
+    setArmStyle(resolved.armStyle);
+    setDrinkStyle(resolved.drinkStyle);
+    setPreserveSavedArmStyle(resolved.genderOverridden);
+    if (isHost) {
+      setCameFromSavedPrompt(true);
+      setStep(4);
+      return;
+    }
+    setSubmitting(true);
+    onSubmit(resolved.nickname, resolved.armStyle, resolved.drinkStyle, undefined, {
+      preserveSavedArmStyle: resolved.genderOverridden
+    });
+  }
+
+  function handleCreateNewProfile(): void {
+    setCameFromSavedPrompt(false);
+    setPreserveSavedArmStyle(false);
+    setNickname('');
+    setArmStyle(lockedArm ?? null);
+    setDrinkStyle(null);
+    setGameMode(null);
+    setConflictNotice('');
+    setLocalError('');
+    setDirty(false);
+    setStep(1);
   }
 
   function handleSubmit(e: FormEvent<HTMLFormElement>): void {
     e.preventDefault();
-    if (step !== 3) {
+    if (step === 0) {
+      handleLoadSavedProfile();
+      return;
+    }
+    if (step !== finalStep) {
       handleNextStep();
       return;
     }
@@ -166,10 +237,20 @@ export function LobbyDialog({
       return;
     }
     if (!drinkStyle) {
+      setStep(3);
+      return;
+    }
+    if (isHost && !gameMode) {
       return;
     }
     setSubmitting(true);
-    onSubmit(cleaned, effectiveArm, drinkStyle);
+    onSubmit(
+      cleaned,
+      effectiveArm,
+      drinkStyle,
+      isHost ? (gameMode ?? undefined) : undefined,
+      preserveSavedArmStyle ? { preserveSavedArmStyle: true } : undefined
+    );
   }
 
   async function handleCopyUrl(): Promise<void> {
@@ -185,29 +266,36 @@ export function LobbyDialog({
     }
   }
 
+  const accessBlocked = getLobbyAccessBlockedState(suggestedSeat, tableState, serverError);
+
   let badgeText = 'Conectando...';
-  if (suggestedSeat === 'host') {
+  if (accessBlocked) {
+    badgeText = accessBlocked.badge;
+  } else if (suggestedSeat === 'host') {
     badgeText = `Sala lista · Anfitrión (${radminIp})`;
   } else if (suggestedSeat === 'guest') {
     badgeText = 'Conectado · Invitado';
-  } else if (tableState) {
-    badgeText = 'Sala llena o sin Radmin VPN';
   }
 
   const cleanPreviewNick = sanitizeNickname(nickname) || 'Jugador';
   const armLabel = effectiveArm === 'male' ? 'Masculino' : effectiveArm === 'female' ? 'Femenino' : '';
   const drinkLabel = drinkStyle === 'mate' ? 'Mate' : drinkStyle === 'coffee' ? 'Café' : '';
+  const modeLabel =
+    gameMode === 'guess_who' ? 'Con Adiviná quién' : gameMode === 'notes' ? 'Directo a las notas' : '';
 
-  const visibleSteps = lockedArm
+  const baseSteps: Array<{ id: WizardStep; label: string }> = lockedArm
     ? [
-        { id: 1 as WizardStep, label: '1. Tu apodo' },
-        { id: 3 as WizardStep, label: '2. Tu bebida' }
+        { id: 1, label: '1. Tu apodo' },
+        { id: 3, label: '2. Tu bebida' }
       ]
     : [
-        { id: 1 as WizardStep, label: '1. Tu apodo' },
-        { id: 2 as WizardStep, label: '2. Género' },
-        { id: 3 as WizardStep, label: '3. Tu bebida' }
+        { id: 1, label: '1. Tu apodo' },
+        { id: 2, label: '2. Género' },
+        { id: 3, label: '3. Tu bebida' }
       ];
+  const visibleSteps = isHost
+    ? [...baseSteps, { id: 4 as WizardStep, label: `${baseSteps.length + 1}. Inicio` }]
+    : baseSteps;
 
   return (
     <dialog
@@ -222,39 +310,112 @@ export function LobbyDialog({
           <p className="badge">{badgeText}</p>
         </header>
 
-        {suggestedSeat === 'host' ? (
-          <div className="share-box">
-            <span className="share-label">Compartí este enlace:</span>
-            <div className="share-row">
-              <code>{guestUrl}</code>
-              <button
-                type="button"
-                className="pixel-btn secondary"
-                onClick={() => {
-                  void handleCopyUrl();
-                }}
-              >
-                {copied ? 'Copiado' : 'Copiar'}
-              </button>
-            </div>
-          </div>
-        ) : null}
-
-        <nav
-          className={`wizard-steps ${visibleSteps.length === 2 ? 'two-steps' : ''}`}
-          aria-label="Pasos de ingreso"
-        >
-          {visibleSteps.map((item) => {
-            const stateClass = item.id === step ? 'active' : item.id < step ? 'done' : '';
-            return (
-              <div key={item.id} className={`wizard-step-pill ${stateClass}`}>
-                {item.label}
+        {accessBlocked ? (
+          <section className="lobby-access-denied" role="alert" aria-live="assertive">
+            <svg className="lobby-access-icon" viewBox="0 0 32 32" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="16" cy="16" r="12" />
+              <path d="M8.5 8.5 L23.5 23.5" />
+            </svg>
+            <h2>{accessBlocked.heading}</h2>
+            <p>{accessBlocked.detail}</p>
+            <p className="lobby-access-footnote">
+              Cerrá esta pestaña. Nadie más puede ingresar mientras la mesa siga ocupada.
+            </p>
+          </section>
+        ) : (
+          <>
+            {suggestedSeat === 'host' ? (
+              <div className="share-box">
+                <span className="share-label">Compartí este enlace:</span>
+                <div className="share-row">
+                  <code>{guestUrl}</code>
+                  <button
+                    type="button"
+                    className="pixel-btn secondary"
+                    onClick={() => {
+                      void handleCopyUrl();
+                    }}
+                  >
+                    {copied ? 'Copiado' : 'Copiar'}
+                  </button>
+                </div>
               </div>
-            );
-          })}
-        </nav>
+            ) : null}
 
-        <form onSubmit={handleSubmit} noValidate>
+            {step > 0 ? (
+              <nav
+                className={`wizard-steps ${visibleSteps.length === 2 ? 'two-steps' : visibleSteps.length === 4 ? 'four-steps' : ''}`}
+                aria-label="Pasos de ingreso"
+              >
+                {visibleSteps.map((item) => {
+                  const stateClass = item.id === step ? 'active' : item.id < step ? 'done' : '';
+                  return (
+                    <div key={item.id} className={`wizard-step-pill ${stateClass}`}>
+                      {item.label}
+                    </div>
+                  );
+                })}
+              </nav>
+            ) : null}
+
+            <form onSubmit={handleSubmit} noValidate>
+          {step === 0 && savedProfile ? (
+            (() => {
+              const resolved = resolveSavedProfileEntry(savedProfile, lockedArm);
+              const savedArmLabel = resolved.armStyle === 'male' ? 'Masculino' : 'Femenino';
+              const savedDrinkLabel = resolved.drinkStyle === 'mate' ? 'Mate' : 'Café';
+              return (
+                <div className="wizard-pane">
+                  <fieldset className="wizard-fieldset">
+                    <legend>Perfil anterior guardado</legend>
+                    <p className="wizard-saved-question">
+                      ¿Querés cargar tu perfil anterior o crear uno nuevo?
+                    </p>
+                    {resolved.genderOverridden ? (
+                      <p className="wizard-alert" role="status" aria-live="polite">
+                        El otro jugador ya ocupó tu género anterior. Se te asignará{' '}
+                        <strong>{savedArmLabel}</strong> automáticamente.
+                      </p>
+                    ) : null}
+                    <div className="wizard-saved-card" aria-label="Datos del perfil guardado">
+                      <div className="wizard-saved-item">
+                        <span className="wizard-saved-label">Apodo</span>
+                        <span className="wizard-saved-value">{resolved.nickname}</span>
+                      </div>
+                      <div className="wizard-saved-item">
+                        <span className="wizard-saved-label">Género</span>
+                        <span className="wizard-saved-value">{savedArmLabel}</span>
+                      </div>
+                      <div className="wizard-saved-item">
+                        <span className="wizard-saved-label">Bebida</span>
+                        <span className="wizard-saved-value">{savedDrinkLabel}</span>
+                      </div>
+                    </div>
+                  </fieldset>
+
+                  <div className="wizard-nav">
+                    <button
+                      type="button"
+                      className="pixel-btn secondary"
+                      onClick={handleCreateNewProfile}
+                      disabled={submitting}
+                    >
+                      Crear perfil nuevo
+                    </button>
+                    <button
+                      type="button"
+                      className="pixel-btn primary"
+                      onClick={handleLoadSavedProfile}
+                      disabled={submitting}
+                    >
+                      Cargar perfil anterior
+                    </button>
+                  </div>
+                </div>
+              );
+            })()
+          ) : null}
+
           {step === 1 ? (
             <div className="wizard-pane">
               <div className="field">
@@ -299,11 +460,7 @@ export function LobbyDialog({
               </div>
 
               <div className="wizard-nav end">
-                <button
-                  type="button"
-                  className="pixel-btn primary"
-                  onClick={handleNextStep}
-                >
+                <button type="button" className="pixel-btn primary" onClick={handleNextStep}>
                   Siguiente
                 </button>
               </div>
@@ -332,13 +489,9 @@ export function LobbyDialog({
                         setConflictNotice('');
                       }}
                     />
-                    <img
-                      src="./assets/arm_male.png"
-                      alt=""
-                      className="wizard-card-img arm-thumb"
-                    />
+                    <img src="./assets/arm_male.webp" alt="" className="wizard-card-img arm-thumb" />
                     <span className="wizard-card-title">Masculino</span>
-                    <span className="wizard-card-sub">En ronda 1 preguntás vos</span>
+                    <span className="wizard-card-sub">En la primera ronda recibís la nota</span>
                   </label>
 
                   <label className={`wizard-card ${armStyle === 'female' ? 'selected' : ''}`}>
@@ -354,12 +507,12 @@ export function LobbyDialog({
                       }}
                     />
                     <img
-                      src="./assets/arm_female_bracelet.png"
+                      src="./assets/arm_female_bracelet.webp"
                       alt=""
                       className="wizard-card-img arm-thumb"
                     />
                     <span className="wizard-card-title">Femenino</span>
-                    <span className="wizard-card-sub">En ronda 1 respondés primero</span>
+                    <span className="wizard-card-sub">En la primera ronda escribís la nota</span>
                   </label>
                 </div>
               </fieldset>
@@ -385,7 +538,7 @@ export function LobbyDialog({
               <fieldset className="wizard-fieldset">
                 <legend>Elegí tu bebida en la mesa</legend>
                 {lockedArm ? (
-                  <p className="hint" style={{ margin: '0 0 0.55rem' }}>
+                  <p className="hint wizard-locked-hint">
                     Tu género disponible asignado: <strong>{armLabel}</strong>
                   </p>
                 ) : null}
@@ -400,11 +553,11 @@ export function LobbyDialog({
                       onChange={() => setDrinkStyle('mate')}
                     />
                     <div className="wizard-drink-thumbs">
-                      <img src="./assets/prop_mate_3.png" alt="" className="wizard-card-img" />
-                      <img src="./assets/prop_yerba.png" alt="" className="wizard-card-img" />
+                      <img src="./assets/prop_mate_3.webp" alt="" className="wizard-card-img" />
+                      <img src="./assets/prop_yerba.webp" alt="" className="wizard-card-img" />
                     </div>
                     <span className="wizard-card-title">Mate</span>
-                    <span className="wizard-card-sub">Yerba Playadito, termo y bombilla</span>
+                    <span className="wizard-card-sub">Yerba Primicia, termo y bombilla</span>
                   </label>
 
                   <label className={`wizard-card ${drinkStyle === 'coffee' ? 'selected' : ''}`}>
@@ -417,7 +570,7 @@ export function LobbyDialog({
                       onChange={() => setDrinkStyle('coffee')}
                     />
                     <div className="wizard-drink-thumbs">
-                      <img src="./assets/prop_mug_3.png" alt="" className="wizard-card-img" />
+                      <img src="./assets/prop_mug_3.webp" alt="" className="wizard-card-img" />
                     </div>
                     <span className="wizard-card-title">Café</span>
                     <span className="wizard-card-sub">Taza recargable con jarra</span>
@@ -437,10 +590,91 @@ export function LobbyDialog({
                 <button type="button" className="pixel-btn secondary" onClick={handleBackStep}>
                   Volver
                 </button>
+                {isHost ? (
+                  <button
+                    type="button"
+                    className="pixel-btn primary"
+                    disabled={!drinkStyle}
+                    onClick={handleNextStep}
+                  >
+                    Siguiente
+                  </button>
+                ) : (
+                  <button
+                    type="submit"
+                    className="pixel-btn primary"
+                    disabled={!drinkStyle || submitting}
+                  >
+                    Entrar a la mesa
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : null}
+
+          {step === 4 && isHost ? (
+            <div className="wizard-pane">
+              <fieldset className="wizard-fieldset">
+                <legend>¿Cómo querés arrancar la partida?</legend>
+                <div className="wizard-cards">
+                  <label className={`wizard-card ${gameMode === 'guess_who' ? 'selected' : ''}`}>
+                    <input
+                      type="radio"
+                      name="gameMode"
+                      value="guess_who"
+                      className="visually-hidden"
+                      checked={gameMode === 'guess_who'}
+                      onChange={() => setGameMode('guess_who')}
+                    />
+                    <svg className="wizard-mode-icon" viewBox="0 0 64 48" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinejoin="round">
+                      <rect x="8" y="6" width="22" height="34" rx="2" fill="#2454b4" stroke="#6086e0" />
+                      <circle cx="19" cy="18" r="5" fill="#fff8e8" stroke="#17202c" strokeWidth="1.4" />
+                      <path d="M12 31h14" stroke="#fff8e8" strokeWidth="3" />
+                      <rect x="34" y="8" width="22" height="34" rx="2" fill="#d44227" stroke="#f87542" />
+                      <path d="M40 18h10M40 25h10M40 32h10" stroke="#f87542" strokeWidth="2" />
+                    </svg>
+                    <span className="wizard-card-title">Con Adiviná quién</span>
+                    <span className="wizard-card-sub">Minijuego previo antes de pasar a las notas</span>
+                  </label>
+
+                  <label className={`wizard-card ${gameMode === 'notes' ? 'selected' : ''}`}>
+                    <input
+                      type="radio"
+                      name="gameMode"
+                      value="notes"
+                      className="visually-hidden"
+                      checked={gameMode === 'notes'}
+                      onChange={() => setGameMode('notes')}
+                    />
+                    <svg className="wizard-mode-icon" viewBox="0 0 64 48" aria-hidden="true" fill="none">
+                      <rect x="12" y="7" width="40" height="34" rx="2" fill="#f7ebd4" stroke="#b58a3f" strokeWidth="2.2" />
+                      <path d="M19 16h26M19 23h26M19 30h18" stroke="#6b5344" strokeWidth="2" strokeLinecap="round" />
+                      <path d="M41 34l9-9 3 3-9 9-4 1z" fill="#e0ab4f" stroke="#261a14" strokeWidth="1.5" />
+                    </svg>
+                    <span className="wizard-card-title">Directo a las notas</span>
+                    <span className="wizard-card-sub">Empezar directamente escribiendo la primera nota</span>
+                  </label>
+                </div>
+              </fieldset>
+
+              <div className="wizard-summary" aria-label="Resumen de elección">
+                <span>{cleanPreviewNick}</span>
+                <span aria-hidden="true">·</span>
+                <span>{armLabel}</span>
+                <span aria-hidden="true">·</span>
+                <span>{drinkLabel}</span>
+                <span aria-hidden="true">·</span>
+                <span>{modeLabel || 'Elegí el inicio'}</span>
+              </div>
+
+              <div className="wizard-nav">
+                <button type="button" className="pixel-btn secondary" onClick={handleBackStep}>
+                  Volver
+                </button>
                 <button
                   type="submit"
                   className="pixel-btn primary"
-                  disabled={!drinkStyle || submitting}
+                  disabled={!gameMode || submitting}
                 >
                   Entrar a la mesa
                 </button>
@@ -448,6 +682,8 @@ export function LobbyDialog({
             </div>
           ) : null}
         </form>
+          </>
+        )}
       </div>
     </dialog>
   );
