@@ -5,11 +5,13 @@ import { buildClient } from './build.js';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const clientDir = path.join(rootDir, 'client');
+const sharedDir = path.join(rootDir, 'shared');
 
 await buildClient({ dev: true });
 
-const serverProc = Bun.spawn([process.execPath, '--watch', 'server/index.ts', '--dev'], {
+const serverProc = Bun.spawn([process.execPath, '--watch', 'server/index.ts'], {
   cwd: rootDir,
+  env: { ...process.env, PRETTY_DEV: '1' },
   stdin: 'inherit',
   stdout: 'inherit',
   stderr: 'inherit'
@@ -39,17 +41,21 @@ async function rebuild(): Promise<void> {
   }
 }
 
-const watcher = fs.watch(clientDir, { recursive: true }, () => {
+const scheduleRebuild = () => {
   if (debounceTimer) {
     clearTimeout(debounceTimer);
   }
   debounceTimer = setTimeout(() => {
     void rebuild();
   }, 90);
-});
+};
+
+const clientWatcher = fs.watch(clientDir, { recursive: true }, scheduleRebuild);
+const sharedWatcher = fs.watch(sharedDir, { recursive: true }, scheduleRebuild);
 
 function stopAll(code = 0): void {
-  watcher.close();
+  clientWatcher.close();
+  sharedWatcher.close();
   serverProc.kill();
   process.exit(code);
 }
